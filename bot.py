@@ -12,7 +12,7 @@ BD_TZ = ZoneInfo("Asia/Dhaka")
 def bd_now():
     return datetime.now(BD_TZ)
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, KeyboardButton, ReplyKeyboardMarkup
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, TypeHandler, filters, ContextTypes
 from reportlab.lib.pagesizes import A4
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -429,7 +429,8 @@ def link_user_id(username, user_id):
     # তার আসল টেলিগ্রাম আইডি users টেবিলে যুক্ত করে দেয়
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute("UPDATE users SET user_id = ? WHERE username = ? AND user_id IS NULL", (user_id, username))
+    # টেলিগ্রাম ইউজারনেম case-insensitive, তাই বড়/ছোট হাতের অক্ষরের পার্থক্য উপেক্ষা করা হয়
+    c.execute("UPDATE users SET user_id = ? WHERE username = ? COLLATE NOCASE AND user_id IS NULL", (user_id, username))
     conn.commit()
     conn.close()
 
@@ -2134,7 +2135,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("👤 **ইউজার যোগ করুন**\n\n@username লিখুন (যেমন: @rahim):")
     
     elif data.startswith('deposit_user_'):
-        parts = data.split('_')
+        parts = data.split('_', 3)
         mess_id = int(parts[2])
         username = parts[3]
         if not is_admin(user_id, mess_id):
@@ -2431,7 +2432,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("👑 **কাকে এডমিন বানাবেন?**\n\n⚠️ তাকে আগে অন্তত একবার বটে /start করতে হবে।", reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='Markdown')
     
     elif data.startswith('confirm_promote_'):
-        parts = data.split('_')
+        parts = data.split('_', 3)
         mess_id = int(parts[2])
         username = parts[3]
         if not is_admin(user_id, mess_id):
@@ -2494,7 +2495,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='Markdown')
     
     elif data.startswith('confirmremove_'):
-        parts = data.split('_')
+        parts = data.split('_', 2)
         mess_id = int(parts[1])
         username = parts[2]
         if not is_admin(user_id, mess_id):
@@ -2970,12 +2971,18 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             resolved_id = None
         if add_user(username, mess_id, user_id=resolved_id):
-            await update.message.reply_text(f"✅ @{username} যোগ করা হয়েছে!")
+            if resolved_id:
+                await update.message.reply_text(f"✅ @{username} যোগ করা হয়েছে!")
+            else:
+                await update.message.reply_text(
+                    f"✅ @{username} যোগ করা হয়েছে!\n\n"
+                    f"⚠️ তাকে একবার এই বটে /start দিতে বলুন — তাহলেই মেসটা তার কাছে দেখা যাবে।"
+                )
         else:
             await update.message.reply_text(f"❌ @{username} আগেই আছে!")
         context.user_data['action'] = None
         await show_main_menu(update.message, mess_id, update.effective_user.id)
-    
+
     elif action.startswith('deposit_amount_'):
         mess_id = int(action.replace('deposit_amount_', ''))
         try:
@@ -4029,10 +4036,18 @@ MENU_BUTTON_ACTIONS = {
     "📋 সব হিসাব": debt_list_menu_button,
 }
 
+async def track_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # যেকোনো মেসেজ/বাটন/কমান্ডে ইউজারের @username কে তার আসল টেলিগ্রাম আইডির সাথে লিংক করে,
+    # যাতে এডমিন যাকে যোগ করেছে সে /start না দিলেও (শুধু বটে কিছু করলেই) মেস দেখতে পায়
+    user = update.effective_user
+    if user and user.username:
+        link_user_id(user.username, user.id)
+
 def main():
     init_db()
     TOKEN = os.environ.get('BOT_TOKEN') or "YOUR_BOT_TOKEN_HERE"
     app = Application.builder().token(TOKEN).post_init(post_init).build()
+    app.add_handler(TypeHandler(Update, track_user), group=-1)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("new", new_mess))
     app.add_handler(CommandHandler("renew", renew_mess_command))
